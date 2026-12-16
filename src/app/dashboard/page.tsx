@@ -16,10 +16,14 @@ import {
   removeDocument,
   fetchDocumentUrl,
   payFees,
+  createPaymentOrder,
+  verifyPayment,
+  syncPayments,
   changePassword,
   clearFeedback,
   type DocItem,
   type EduRow,
+  type Payment,
   type Personal,
 } from '../../../store/slices/studentSlice';
 
@@ -29,6 +33,13 @@ const STEPS = ['Personal Details', 'Education Details', 'Photo Upload', 'Documen
 const GENDERS = ['Male', 'Female', 'Other'];
 const CATEGORIES = ['General', 'OBC', 'SC', 'ST', 'EWS'];
 const RELIGIONS = ['Hindu', 'Muslim', 'Christian', 'Sikh', 'Buddhist', 'Jain', 'Other'];
+const NATIONALITIES = ['Indian', 'NRI', 'Foreign National'];
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const COUNTRIES = [
+  'India', 'Nepal', 'Bhutan', 'Bangladesh', 'Sri Lanka', 'United States', 'United Kingdom', 'Canada', 'Australia',
+  'New Zealand', 'United Arab Emirates', 'Saudi Arabia', 'Qatar', 'Kuwait', 'Oman', 'Bahrain', 'Singapore',
+  'Malaysia', 'Germany', 'France', 'Italy', 'Ireland', 'Netherlands', 'Other',
+];
 const STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana',
   'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur',
@@ -36,6 +47,26 @@ const STATES = [
   'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh',
   'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry',
 ];
+
+// ---------- Razorpay checkout script ----------
+declare global {
+  interface Window {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    Razorpay?: any;
+  }
+}
+
+function loadRazorpay(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined') return resolve(false);
+    if (window.Razorpay) return resolve(true);
+    const s = document.createElement('script');
+    s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    s.onload = () => resolve(true);
+    s.onerror = () => resolve(false);
+    document.body.appendChild(s);
+  });
+}
 
 // ---------- shared styles (same blue palette as the home page) ----------
 const inputCls =
@@ -53,8 +84,83 @@ const outlineBtn =
   'rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:-translate-y-0.5 hover:bg-slate-50';
 const cardCls = 'rounded-2xl bg-white shadow-xl shadow-black/20';
 
+// Checks the amount the student typed. Empty = the minimum.
+function parseAmount(raw: string, min: number, max: number): { value: number; error: string | null } {
+  if (raw.trim() === '') return { value: min, error: null };
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v <= 0) return { value: min, error: 'Enter a valid amount' };
+  if (Math.round(v * 100) / 100 !== v) return { value: v, error: 'Amount can have at most 2 decimals' };
+  if (v < min) return { value: v, error: `Minimum amount is ₹${min.toLocaleString('en-IN')}` };
+  if (v > max) return { value: v, error: `Maximum amount is ₹${max.toLocaleString('en-IN')}` };
+  return { value: v, error: null };
+}
+
 const inr = (n: number) => '₹' + n.toLocaleString('en-IN');
 const fmtDate = (v: string | null) => (v ? new Date(v).toLocaleDateString('en-IN') : '-');
+
+// ---------- payment receipt (opens a printable page: Print / Save as PDF) ----------
+type ReceiptCtx = {
+  studentName: string;
+  email: string;
+  mobile: string | null;
+  programLabel: string;
+  session: string | null;
+  applicationNo: string | null;
+  total: number;
+  paidAmount: number;
+  pendingAmount: number;
+};
+
+const esc = (v: string | number | null | undefined) =>
+  String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function openReceipt(p: Payment, c: ReceiptCtx): boolean {
+  const w = window.open('', '_blank');
+  if (!w) return false;
+  const no = 'RCPT-' + String(p.paymentId).padStart(6, '0');
+  const when = p.paidAt ? new Date(p.paidAt).toLocaleString('en-IN') : '-';
+  const money = (n: number) => '&#8377;' + n.toLocaleString('en-IN');
+  const row = (k: string, v: string) =>
+    `<tr><td class="k">${k}</td><td class="v">${v}</td></tr>`;
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(no)}</title>
+<style>
+  body{font-family:Arial,Helvetica,sans-serif;color:#0f172a;margin:0;padding:24px;background:#f1f5f9}
+  .sheet{max-width:640px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:32px}
+  h1{margin:0;font-size:22px;color:#1e3a8a} .sub{color:#64748b;font-size:13px;margin-top:4px}
+  .head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1e3a8a;padding-bottom:16px;margin-bottom:20px}
+  .badge{background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:bold}
+  table{width:100%;border-collapse:collapse;font-size:14px} td{padding:9px 4px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+  td.k{color:#64748b;width:42%} td.v{text-align:right;font-weight:600}
+  .amt{margin-top:18px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:14px 16px;display:flex;justify-content:space-between;font-size:16px;font-weight:bold;color:#1e3a8a}
+  .note{margin-top:20px;font-size:12px;color:#64748b;text-align:center}
+  .btn{display:block;margin:20px auto 0;background:#1e3a8a;color:#fff;border:0;border-radius:8px;padding:10px 22px;font-size:14px;cursor:pointer}
+  @media print{body{background:#fff;padding:0}.sheet{border:0}.btn{display:none}}
+</style></head><body><div class="sheet">
+  <div class="head"><div><h1>College Admissions</h1><div class="sub">Fee Payment Receipt</div></div>
+  <div style="text-align:right"><div class="badge">PAID</div><div class="sub">${esc(no)}</div></div></div>
+  <table>
+    ${row('Student name', esc(c.studentName))}
+    ${row('Email', esc(c.email))}
+    ${row('Mobile', esc(c.mobile || '-'))}
+    ${row('Programme', esc(c.programLabel))}
+    ${row('Session', esc(c.session || '-'))}
+    ${row('Application No', esc(c.applicationNo || '-'))}
+    ${row('Transaction ID', esc(p.transactionRef))}
+    ${row('Payment method', esc(p.method || '-'))}
+    ${row('Paid on', esc(when))}
+  </table>
+  <div class="amt"><span>Amount paid</span><span>${money(p.amount)}</span></div>
+  <table style="margin-top:12px">
+    ${row('Total course fee', money(c.total))}
+    ${row('Total paid so far', money(c.paidAmount))}
+    ${row('Pending amount', money(c.pendingAmount))}
+  </table>
+  <div class="note">This is a computer generated receipt and does not need a signature.</div>
+  <button class="btn" onclick="window.print()">Print / Save as PDF</button>
+</div></body></html>`);
+  w.document.close();
+  return true;
+}
 
 const statusStyle: Record<string, string> = {
   'Not Started': 'bg-slate-100 text-slate-700 border-slate-200',
@@ -146,7 +252,8 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 // ---------- personal form ----------
 const emptyPersonal = {
   firstName: '', middleName: '', lastName: '', dateOfBirth: '', gender: '', category: '', religion: '',
-  nationality: 'Indian', aadhaar: '', fatherName: '', fatherMobile: '', motherName: '', addressLine: '',
+  nationality: 'Indian', bloodGroup: '', aadhaar: '', fatherName: '', fatherMobile: '', motherName: '',
+  motherMobile: '', addressLine: '', country: 'India',
   city: '', state: '', pincode: '', isPermanentSame: true, permanentAddress: '',
 };
 type PersonalForm = typeof emptyPersonal;
@@ -154,8 +261,9 @@ type PersonalForm = typeof emptyPersonal;
 const fromPersonal = (p: Personal): PersonalForm => ({
   firstName: p.firstName, middleName: p.middleName ?? '', lastName: p.lastName ?? '',
   dateOfBirth: p.dateOfBirth, gender: p.gender, category: p.category, religion: p.religion ?? '',
-  nationality: p.nationality, aadhaar: p.aadhaar ?? '', fatherName: p.fatherName, fatherMobile: p.fatherMobile,
-  motherName: p.motherName, addressLine: p.addressLine, city: p.city, state: p.state, pincode: p.pincode,
+  nationality: NATIONALITIES.includes(p.nationality) ? p.nationality : 'Indian', bloodGroup: p.bloodGroup ?? '',
+  aadhaar: p.aadhaar ?? '', fatherName: p.fatherName, fatherMobile: p.fatherMobile,
+  motherName: p.motherName, motherMobile: p.motherMobile ?? '', country: p.country || 'India', addressLine: p.addressLine, city: p.city, state: p.state, pincode: p.pincode,
   isPermanentSame: p.isPermanentSame, permanentAddress: p.permanentAddress ?? '',
 });
 
@@ -164,14 +272,19 @@ function validatePersonal(p: PersonalForm): string | null {
   if (!p.dateOfBirth) return 'Select your date of birth';
   if (!p.gender) return 'Select your gender';
   if (!p.category) return 'Select your category';
+  if (!p.nationality) return 'Select your nationality';
   if (p.aadhaar.replace(/\s/g, '') && !/^\d{12}$/.test(p.aadhaar.replace(/\s/g, ''))) return 'Aadhaar number must be 12 digits';
   if (p.fatherName.trim().length < 3) return "Enter your father's name";
   if (!/^[6-9]\d{9}$/.test(p.fatherMobile)) return "Enter a valid 10-digit father's mobile number";
   if (p.motherName.trim().length < 3) return "Enter your mother's name";
+  if (!/^[6-9]\d{9}$/.test(p.motherMobile)) return "Enter a valid 10-digit mother's mobile number";
   if (p.addressLine.trim().length < 5) return 'Enter your address';
-  if (!p.state) return 'Select your state';
+  if (!p.country) return 'Select your country';
+  if (p.state.trim().length < 2) return p.country === 'India' ? 'Select your state' : 'Enter your state / province';
   if (p.city.trim().length < 2) return 'Enter your city';
-  if (!/^\d{6}$/.test(p.pincode)) return 'Enter a valid 6-digit PIN code';
+  if (p.country === 'India' ? !/^\d{6}$/.test(p.pincode) : p.pincode.trim().length < 3) {
+    return p.country === 'India' ? 'Enter a valid 6-digit PIN code' : 'Enter a valid postal code';
+  }
   if (!p.isPermanentSame && p.permanentAddress.trim().length < 5) return 'Enter your permanent address';
   return null;
 }
@@ -283,6 +396,9 @@ export default function StudentDashboardPage() {
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [docBusy, setDocBusy] = useState<string | null>(null);
   const [declared, setDeclared] = useState(false);
+  const [payBusy, setPayBusy] = useState(false);
+  const [payAmount, setPayAmount] = useState(''); // amount typed for the application payment
+  const [pendingAmt, setPendingAmt] = useState(''); // amount typed for the pending payment
   const [notice, setNotice] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -329,6 +445,13 @@ export default function StudentDashboardPage() {
     if (photoStamp) dispatch(fetchPhoto());
   }, [photoStamp, dispatch]);
 
+  // If an order is still "Pending", the money may already be paid but not confirmed (browser closed,
+  // first verify failed). Ask the server to check Razorpay once.
+  const hasOpenOrder = !!overview?.payments?.some((p) => p.status === 'Pending');
+  useEffect(() => {
+    if (hasOpenOrder) dispatch(syncPayments());
+  }, [hasOpenOrder, dispatch]);
+
   // free the preview URL
   useEffect(() => {
     return () => {
@@ -363,6 +486,20 @@ export default function StudentDashboardPage() {
     application: 'Application Form',
     payments: 'My Payments',
   };
+
+  // Pending amount to pay after the application fee is paid (only through Razorpay)
+  const hasPending = steps.payment && fees.pendingAmount > 0;
+  const payingNow = saving.pay || saving.verifyPayment || payBusy;
+
+  // Application payment: at least the admission minimum, up to the full course fee
+  const minPay = fees.pendingNow > 0 ? fees.pendingNow : fees.payableNow;
+  const maxPay = fees.pendingAmount > 0 ? fees.pendingAmount : fees.total;
+  const appAmt = parseAmount(payAmount, minPay, maxPay);
+  const amountOk = !appAmt.error;
+  // Pending payment: any amount from Rs 1 up to the pending amount
+  const pendAmt = parseAmount(pendingAmt, Math.min(1, fees.pendingAmount), fees.pendingAmount);
+  const pendOk = !pendAmt.error && fees.pendingAmount > 0;
+  const pendValue = pendingAmt.trim() === '' ? fees.pendingAmount : pendAmt.value;
 
   const resetMessages = () => {
     setFormError(null);
@@ -498,11 +635,108 @@ export default function StudentDashboardPage() {
     if (removeDocument.fulfilled.match(r)) setNotice(`${item.label} removed`);
   };
 
+  // ---------- payments ----------
+  // Opens the Razorpay window. pending=false: application fee. pending=true: remaining pending amount.
+  const startRazorpay = async (pending: boolean, amount: number) => {
+    setPayBusy(true);
+    const loaded = await loadRazorpay();
+    if (!loaded) {
+      setPayBusy(false);
+      return setFormError('Could not load the payment window. Check your internet connection and try again.');
+    }
+
+    const o = await dispatch(createPaymentOrder({ pending, amount }));
+    if (createPaymentOrder.rejected.match(o)) {
+      setPayBusy(false);
+      return setFormError((o.payload as string) || 'Could not start the payment');
+    }
+    const order = o.payload;
+
+    let finished = false;
+    const rzp = new window.Razorpay({
+      key: order.keyId,
+      amount: order.amount,
+      currency: order.currency,
+      name: order.name,
+      description: order.description,
+      order_id: order.orderId,
+      prefill: order.prefill,
+      theme: { color: '#1e3a8a' },
+      handler: async (resp: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+        finished = true;
+        const v = await dispatch(
+          verifyPayment({
+            razorpay_order_id: resp.razorpay_order_id,
+            razorpay_payment_id: resp.razorpay_payment_id,
+            razorpay_signature: resp.razorpay_signature,
+          })
+        );
+        setPayBusy(false);
+        if (verifyPayment.fulfilled.match(v)) {
+          setNotice(
+            pending
+              ? 'Payment successful. Your pending amount has been paid.'
+              : 'Payment successful. Your application has been submitted.'
+          );
+        } else {
+          setFormError(
+            'We could not confirm your payment yet. If money was deducted, it will be confirmed automatically. Refresh in a minute.'
+          );
+          dispatch(syncPayments());
+        }
+      },
+      modal: {
+        ondismiss: () => {
+          if (finished) return;
+          setPayBusy(false);
+          setFormError('Payment was cancelled. You can try again.');
+        },
+      },
+    });
+    rzp.on('payment.failed', (resp: { error?: { description?: string } }) => {
+      setFormError(resp.error?.description || 'Payment failed. Please try again.');
+    });
+    rzp.open();
+  };
+
   const submitPayment = async () => {
     resetMessages();
     if (!declared) return setFormError('Please accept the declaration');
-    const r = await dispatch(payFees());
-    if (payFees.fulfilled.match(r)) setNotice('Payment successful. Your application has been submitted.');
+    if (appAmt.error) return setFormError(appAmt.error);
+
+    // Test mode (no gateway)
+    if (fees.paymentMode === 'test') {
+      const r = await dispatch(payFees({ amount: appAmt.value }));
+      if (payFees.fulfilled.match(r)) setNotice('Payment successful. Your application has been submitted.');
+      return;
+    }
+
+    await startRazorpay(false, appAmt.value);
+  };
+
+  const payPending = async () => {
+    resetMessages();
+    if (fees.paymentMode !== 'razorpay') {
+      return setFormError('Online payment of the pending amount is available only through Razorpay.');
+    }
+    if (pendAmt.error) return setFormError(pendAmt.error);
+    await startRazorpay(true, pendValue);
+    setPendingAmt('');
+  };
+
+  const showReceipt = (p: Payment) => {
+    const ok = openReceipt(p, {
+      studentName: student.name,
+      email: student.email,
+      mobile: student.mobile,
+      programLabel,
+      session: overview.session,
+      applicationNo: application?.applicationNo ?? null,
+      total: fees.total,
+      paidAmount: fees.paidAmount,
+      pendingAmount: fees.pendingAmount,
+    });
+    if (!ok) setFormError('Allow pop-ups for this site to view the receipt');
   };
 
   const submitPassword = async (e: React.FormEvent) => {
@@ -546,6 +780,49 @@ export default function StudentDashboardPage() {
     { label: 'Documents upload', done: steps.documents },
     { label: 'Fee payment & submit', done: steps.payment },
   ];
+
+  // Pending amount box (used in the Fee & Payment step and in My Payments)
+  const pendingBox = hasPending ? (
+    <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+      <div>
+        <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Pending amount</p>
+        <p className="text-2xl font-black">{inr(fees.pendingAmount)}</p>
+        <p className="mt-1 text-xs">
+          Paid {inr(fees.paidAmount)} of {inr(fees.total)}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-[10rem] flex-1">
+          <label className="mb-1.5 block text-xs font-semibold text-amber-800">Amount to pay now (₹)</label>
+          <input
+            className={inputCls}
+            inputMode="decimal"
+            value={pendingAmt}
+            onChange={(e) => setPendingAmt(e.target.value.replace(/[^\d.]/g, ''))}
+            placeholder={String(fees.pendingAmount)}
+            disabled={payingNow}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={payPending}
+          disabled={payingNow || fees.paymentMode !== 'razorpay' || !pendOk}
+          className={primaryBtn}
+        >
+          {saving.verifyPayment
+            ? 'Verifying payment...'
+            : saving.pay || payBusy
+              ? 'Processing...'
+              : `Pay ${inr(pendOk ? pendValue : fees.pendingAmount)}`}
+        </button>
+      </div>
+      {pendAmt.error && <p className="text-xs font-semibold text-red-600">{pendAmt.error}</p>}
+      <p className="text-xs">You can pay the full pending amount or a part of it. Leave empty to pay everything.</p>
+      {fees.paymentMode !== 'razorpay' && (
+        <p className="text-xs font-semibold">Online payment of the pending amount is not enabled right now.</p>
+      )}
+    </div>
+  ) : null;
 
   return (
     <div className="relative min-h-screen bg-gradient-to-br from-blue-950 via-blue-900 to-indigo-900 text-slate-800 antialiased">
@@ -695,13 +972,16 @@ export default function StudentDashboardPage() {
                         <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Payment Status</p>
                         <p className={`mt-3 text-lg font-extrabold ${steps.payment ? 'text-emerald-700' : 'text-amber-700'}`}>
                           {steps.payment
-                            ? `Paid ${inr(paidPayment?.amount ?? 0)}`
-                            : fees.payableNow > 0
-                              ? `${inr(fees.payableNow)} due`
+                            ? `Paid ${inr(fees.paidAmount)}`
+                            : fees.pendingNow > 0
+                              ? `${inr(fees.pendingNow)} due`
                               : 'Not available'}
                         </p>
+                        {fees.pendingAmount > 0 && (
+                          <p className="mt-1 text-xs font-semibold text-amber-700">Pending: {inr(fees.pendingAmount)}</p>
+                        )}
                         <button onClick={() => goTab('payments')} className="mt-2 text-xs font-bold text-blue-800 hover:underline">
-                          View fee details →
+                          {hasPending ? 'Pay pending amount →' : 'View fee details →'}
                         </button>
                       </div>
                       <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-blue-900 to-blue-600 text-white shadow-md">
@@ -898,9 +1178,20 @@ export default function StudentDashboardPage() {
                                 {RELIGIONS.map((r) => <option key={r}>{r}</option>)}
                               </select>
                             </Field>
-                            <Field label="Nationality" required><input className={inputCls} value={personal.nationality} onChange={setP('nationality')} /></Field>
+                            <Field label="Nationality" required>
+                              <select className={inputCls} value={personal.nationality} onChange={setP('nationality')}>
+                                <option value="">Select</option>
+                                {NATIONALITIES.map((n) => <option key={n}>{n}</option>)}
+                              </select>
+                            </Field>
                             <Field label="Aadhaar Number">
                               <input className={inputCls} inputMode="numeric" maxLength={14} value={personal.aadhaar} onChange={setP('aadhaar')} placeholder="12 digits" />
+                            </Field>
+                            <Field label="Blood Group">
+                              <select className={inputCls} value={personal.bloodGroup} onChange={setP('bloodGroup')}>
+                                <option value="">Select (optional)</option>
+                                {BLOOD_GROUPS.map((b) => <option key={b}>{b}</option>)}
+                              </select>
                             </Field>
                           </div>
                         </div>
@@ -914,23 +1205,46 @@ export default function StudentDashboardPage() {
                                 onChange={(e) => setPersonal((p) => ({ ...p, fatherMobile: e.target.value.replace(/\D/g, '') }))} />
                             </Field>
                             <Field label="Mother's Name" required><input className={inputCls} value={personal.motherName} onChange={setP('motherName')} /></Field>
+                            <Field label="Mother's Mobile" required>
+                              <input className={inputCls} inputMode="numeric" maxLength={10} value={personal.motherMobile}
+                                onChange={(e) => setPersonal((p) => ({ ...p, motherMobile: e.target.value.replace(/\D/g, '') }))} />
+                            </Field>
                           </div>
                         </div>
 
                         <div className="space-y-4">
                           <SectionTitle>Address For Correspondence</SectionTitle>
-                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                            <Field label="Address" required className="sm:col-span-3"><input className={inputCls} value={personal.addressLine} onChange={setP('addressLine')} /></Field>
-                            <Field label="State" required>
-                              <select className={inputCls} value={personal.state} onChange={setP('state')}>
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                            <Field label="Address" required className="sm:col-span-2 lg:col-span-4"><input className={inputCls} value={personal.addressLine} onChange={setP('addressLine')} /></Field>
+                            <Field label="Country" required>
+                              <select
+                                className={inputCls}
+                                value={personal.country}
+                                onChange={(e) => setPersonal((p) => ({ ...p, country: e.target.value, state: '', pincode: '' }))}
+                              >
                                 <option value="">Select</option>
-                                {STATES.map((st) => <option key={st}>{st}</option>)}
+                                {COUNTRIES.map((c) => <option key={c}>{c}</option>)}
                               </select>
                             </Field>
+                            <Field label={personal.country === 'India' ? 'State' : 'State / Province'} required>
+                              {personal.country === 'India' ? (
+                                <select className={inputCls} value={personal.state} onChange={setP('state')}>
+                                  <option value="">Select</option>
+                                  {STATES.map((st) => <option key={st}>{st}</option>)}
+                                </select>
+                              ) : (
+                                <input className={inputCls} value={personal.state} onChange={setP('state')} />
+                              )}
+                            </Field>
                             <Field label="City" required><input className={inputCls} value={personal.city} onChange={setP('city')} /></Field>
-                            <Field label="PIN Code" required>
-                              <input className={inputCls} inputMode="numeric" maxLength={6} value={personal.pincode}
-                                onChange={(e) => setPersonal((p) => ({ ...p, pincode: e.target.value.replace(/\D/g, '') }))} />
+                            <Field label={personal.country === 'India' ? 'PIN Code' : 'Postal Code'} required>
+                              {personal.country === 'India' ? (
+                                <input className={inputCls} inputMode="numeric" maxLength={6} value={personal.pincode}
+                                  onChange={(e) => setPersonal((p) => ({ ...p, pincode: e.target.value.replace(/\D/g, '') }))} />
+                              ) : (
+                                <input className={inputCls} maxLength={12} value={personal.pincode}
+                                  onChange={(e) => setPersonal((p) => ({ ...p, pincode: e.target.value }))} />
+                              )}
                             </Field>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
@@ -1198,23 +1512,43 @@ export default function StudentDashboardPage() {
                                 <td className="px-4 py-3.5" colSpan={2}>Payable now</td>
                                 <td className="px-4 py-3.5 text-right font-mono">{inr(fees.payableNow)}</td>
                               </tr>
+                              {fees.paidAmount > 0 && (
+                                <tr className="bg-emerald-50 font-semibold text-emerald-800">
+                                  <td className="px-4 py-3" colSpan={2}>Paid</td>
+                                  <td className="px-4 py-3 text-right font-mono">{inr(fees.paidAmount)}</td>
+                                </tr>
+                              )}
+                              {fees.pendingAmount > 0 && (
+                                <tr className="bg-amber-50 font-bold text-amber-800">
+                                  <td className="px-4 py-3" colSpan={2}>Pending</td>
+                                  <td className="px-4 py-3 text-right font-mono">{inr(fees.pendingAmount)}</td>
+                                </tr>
+                              )}
                             </tbody>
                           </table>
                         </div>
                       )}
 
                       {steps.payment ? (
-                        <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white">
-                            <Icon name="check" className="h-5 w-5" />
-                          </span>
-                          <div className="space-y-1">
-                            <p className="text-base font-bold">Payment received. Application submitted.</p>
-                            <p>Application No: <b className="font-mono">{application?.applicationNo}</b></p>
-                            <p className="text-xs">
-                              Transaction <span className="font-mono">{paidPayment?.transactionRef}</span> · {inr(paidPayment?.amount ?? 0)} · {fmtDate(paidPayment?.paidAt ?? null)}
-                            </p>
+                        <div className="space-y-4">
+                          <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white">
+                              <Icon name="check" className="h-5 w-5" />
+                            </span>
+                            <div className="space-y-1">
+                              <p className="text-base font-bold">Payment received. Application submitted.</p>
+                              <p>Application No: <b className="font-mono">{application?.applicationNo}</b></p>
+                              <p className="text-xs">
+                                Transaction <span className="font-mono">{paidPayment?.transactionRef}</span> · {inr(paidPayment?.amount ?? 0)} · {fmtDate(paidPayment?.paidAt ?? null)}
+                              </p>
+                              {paidPayment && (
+                                <button type="button" onClick={() => showReceipt(paidPayment)} className={`${smBtn} mt-2`}>
+                                  View / Print receipt
+                                </button>
+                              )}
+                            </div>
                           </div>
+                          {pendingBox}
                         </div>
                       ) : (
                         <div className="space-y-4">
@@ -1223,11 +1557,32 @@ export default function StudentDashboardPage() {
                               Test mode: no real money is charged. This only simulates a payment.
                             </p>
                           )}
+                          {fees.paymentMode === 'razorpay' && (
+                            <p className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 font-semibold text-blue-800">
+                              Secure payment by Razorpay: UPI, cards, net banking and wallets.
+                            </p>
+                          )}
                           {fees.paymentMode === 'off' && (
                             <p className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 font-semibold text-slate-600">
                               Online payment is not enabled yet.
                             </p>
                           )}
+                          <div className="rounded-xl border border-slate-200 bg-white p-4">
+                            <Field label="Amount to pay now (₹)" required>
+                              <input
+                                className={inputCls}
+                                inputMode="decimal"
+                                value={payAmount}
+                                onChange={(e) => setPayAmount(e.target.value.replace(/[^\d.]/g, ''))}
+                                placeholder={String(minPay)}
+                                disabled={payingNow}
+                              />
+                            </Field>
+                            <p className="mt-2 text-xs text-slate-500">
+                              Minimum {inr(minPay)} is needed to submit your application. You can pay more now, up to {inr(maxPay)}. The rest stays as pending.
+                            </p>
+                            {appAmt.error && <p className="mt-1 text-xs font-semibold text-red-600">{appAmt.error}</p>}
+                          </div>
                           <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-700">
                             <input type="checkbox" className="mt-0.5 accent-blue-800" checked={declared} onChange={(e) => setDeclared(e.target.checked)} />
                             <span>I declare that all the information and documents I have provided are true and correct. I understand that my application will be submitted after payment and can no longer be edited.</span>
@@ -1241,10 +1596,14 @@ export default function StudentDashboardPage() {
                           <button
                             type="button"
                             onClick={submitPayment}
-                            disabled={saving.pay || !declared || fees.paymentMode !== 'test' || fees.payableNow <= 0}
+                            disabled={payingNow || !declared || !amountOk || fees.paymentMode === 'off' || fees.payableNow <= 0}
                             className={primaryBtn}
                           >
-                            {saving.pay ? 'Processing...' : `Pay ${inr(fees.payableNow)} & Submit`}
+                            {saving.verifyPayment
+                              ? 'Verifying payment...'
+                              : saving.pay || payBusy
+                                ? 'Processing...'
+                                : `Pay ${inr(amountOk ? appAmt.value : minPay)} & Submit`}
                           </button>
                         )}
                       </div>
@@ -1257,6 +1616,8 @@ export default function StudentDashboardPage() {
             {/* ================= MY PAYMENTS ================= */}
             {tab === 'payments' && (
               <div key="payments" className="space-y-6">
+                {pendingBox && <div className="anim-fade-up">{pendingBox}</div>}
+
                 <div className={`${cardCls} anim-fade-up space-y-4 p-5 sm:p-6`}>
                   <h2 className="text-base font-bold text-blue-950">Fee Structure — {programLabel}</h2>
                   {fees.items.length === 0 ? (
@@ -1283,6 +1644,14 @@ export default function StudentDashboardPage() {
                             <td className="px-4 py-3.5" colSpan={2}>Total (all heads)</td>
                             <td className="px-4 py-3.5 text-right font-mono">{inr(fees.total)}</td>
                           </tr>
+                          <tr className="bg-emerald-50 font-semibold text-emerald-800">
+                            <td className="px-4 py-3" colSpan={2}>Paid</td>
+                            <td className="px-4 py-3 text-right font-mono">{inr(fees.paidAmount)}</td>
+                          </tr>
+                          <tr className="bg-amber-50 font-bold text-amber-800">
+                            <td className="px-4 py-3" colSpan={2}>Pending</td>
+                            <td className="px-4 py-3 text-right font-mono">{inr(fees.pendingAmount)}</td>
+                          </tr>
                         </tbody>
                       </table>
                     </div>
@@ -1302,6 +1671,7 @@ export default function StudentDashboardPage() {
                             <th className="px-4 py-3">Date</th>
                             <th className="px-4 py-3">Status</th>
                             <th className="px-4 py-3 text-right">Amount</th>
+                            <th className="px-4 py-3 text-right">Receipt</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -1309,8 +1679,23 @@ export default function StudentDashboardPage() {
                             <tr key={p.paymentId}>
                               <td className="px-4 py-3 font-mono text-xs">{p.transactionRef}</td>
                               <td className="px-4 py-3">{fmtDate(p.paidAt)}</td>
-                              <td className="px-4 py-3 font-bold text-emerald-700">{p.status}</td>
+                              <td
+                                className={`px-4 py-3 font-bold ${
+                                  p.status === 'Paid' ? 'text-emerald-700' : p.status === 'Pending' ? 'text-amber-700' : 'text-slate-500'
+                                }`}
+                              >
+                                {p.status}
+                              </td>
                               <td className="px-4 py-3 text-right font-mono">{inr(p.amount)}</td>
+                              <td className="px-4 py-3 text-right">
+                                {p.status === 'Paid' ? (
+                                  <button type="button" onClick={() => showReceipt(p)} className={smBtn}>
+                                    Receipt
+                                  </button>
+                                ) : (
+                                  <span className="text-slate-300">-</span>
+                                )}
+                              </td>
                             </tr>
                           ))}
                         </tbody>

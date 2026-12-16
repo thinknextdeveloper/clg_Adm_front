@@ -2,8 +2,8 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useAppDispatch, useAppSelector } from '@/store/hooks';
-import { login, clearError } from '@/store/slices/authslice';
+import { useAppDispatch, useAppSelector } from '../../../store/hooks';
+import { login, clearError } from '../../../store/slices/authslice';
 
 const emailRx = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
