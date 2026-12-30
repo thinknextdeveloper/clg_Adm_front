@@ -403,6 +403,7 @@ export default function StudentDashboardPage() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const [pwOpen, setPwOpen] = useState(false);
+  const [thankYou, setThankYou] = useState<{ pending: boolean; amount: number } | null>(null);
   const [pwCurrent, setPwCurrent] = useState('');
   const [pwNew, setPwNew] = useState('');
   const [pwConfirm, setPwConfirm] = useState('');
@@ -678,6 +679,7 @@ export default function StudentDashboardPage() {
               ? 'Payment successful. Your pending amount has been paid.'
               : 'Payment successful. Your application has been submitted.'
           );
+          setThankYou({ pending, amount });
         } else {
           setFormError(
             'We could not confirm your payment yet. If money was deducted, it will be confirmed automatically. Refresh in a minute.'
@@ -707,7 +709,10 @@ export default function StudentDashboardPage() {
     // Test mode (no gateway)
     if (fees.paymentMode === 'test') {
       const r = await dispatch(payFees({ amount: appAmt.value }));
-      if (payFees.fulfilled.match(r)) setNotice('Payment successful. Your application has been submitted.');
+      if (payFees.fulfilled.match(r)) {
+        setNotice('Payment successful. Your application has been submitted.');
+        setThankYou({ pending: false, amount: appAmt.value });
+      }
       return;
     }
 
@@ -1748,6 +1753,59 @@ export default function StudentDashboardPage() {
                   <button type="submit" disabled={pwBusy} className={primaryBtn}>{pwBusy ? 'Updating...' : 'Save changes'}</button>
                 </div>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= THANK YOU ================= */}
+      {thankYou && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex flex-col items-center bg-gradient-to-r from-emerald-600 to-teal-600 px-6 py-7 text-center text-white">
+              <span className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white text-emerald-600 shadow-lg">
+                <Icon name="check" className="h-8 w-8" />
+              </span>
+              <h3 className="text-2xl font-bold">Thank You!</h3>
+              <p className="mt-1 text-sm text-emerald-50">
+                {thankYou.pending
+                  ? 'Your pending fee payment has been received.'
+                  : 'Your payment is successful and your application has been submitted.'}
+              </p>
+            </div>
+            <div className="space-y-4 p-6 text-sm text-slate-700">
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Amount Paid</span>
+                  <span className="font-bold text-slate-900">{inr(thankYou.amount)}</span>
+                </div>
+                {application?.applicationNo && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Application No</span>
+                    <span className="font-mono font-semibold text-slate-900">{application.applicationNo}</span>
+                  </div>
+                )}
+                {paidPayment?.transactionRef && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Transaction Ref</span>
+                    <span className="font-mono text-xs font-semibold text-slate-900">{paidPayment.transactionRef}</span>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap justify-end gap-2 pt-1">
+                {paidPayment && (
+                  <button type="button" onClick={() => showReceipt(paidPayment)} className={outlineBtn}>
+                    View / Print receipt
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setThankYou(null); setTab('dashboard'); }}
+                  className={primaryBtn}
+                >
+                  Go to Dashboard
+                </button>
+              </div>
             </div>
           </div>
         </div>

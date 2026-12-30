@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Background3D from '@/components/Background3D';
 import { useAppDispatch, useAppSelector } from '../../store/hooks';
@@ -54,7 +54,10 @@ function TiltCard({ children, className = '' }: { children: React.ReactNode; cla
 export default function HomePage() {
   const dispatch = useAppDispatch();
   const { user } = useAppSelector((s) => s.auth);
-  const dashboardHref = user?.role === 'Student' ? '/student/dashboard' : '/admin/dashboard';
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const activeUser = mounted ? user : null;
+  const dashboardHref = activeUser?.role === 'Student' ? '/student/dashboard' : '/admin/dashboard';
 
   const handleLogout = () => {
     dispatch(logout());
@@ -83,7 +86,7 @@ export default function HomePage() {
               College Admissions
             </Link>
             <nav className="flex items-center gap-2 sm:gap-3">
-              {user ? (
+              {activeUser ? (
                 <>
                   <Link
                     href={dashboardHref}
@@ -134,7 +137,7 @@ export default function HomePage() {
             </p>
 
             <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row sm:justify-center lg:justify-start">
-              {user ? (
+              {activeUser ? (
                 <>
                   <Link href={dashboardHref} className={primaryBtn}>
                     Go to Dashboard
