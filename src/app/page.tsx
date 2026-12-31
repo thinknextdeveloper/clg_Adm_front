@@ -57,7 +57,7 @@ export default function HomePage() {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const activeUser = mounted ? user : null;
-  const dashboardHref = activeUser?.role === 'Student' ? '/student/dashboard' : '/admin/dashboard';
+  const dashboardHref = activeUser?.role === 'Student' ? '/dashboard' : '/admin/dashboard';
 
   const handleLogout = () => {
     dispatch(logout());
